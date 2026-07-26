@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simple Alarm</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f2f2f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .app {
+    width: 340px;
+    background: #fff;
+    border-radius: 20px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+    padding: 28px;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 600;
+    text-align: center;
+    margin: 0 0 20px;
+    color: #222;
+  }
+  .add-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+  input[type="time"] {
+    flex: 1;
+    padding: 10px 12px;
+    font-size: 18px;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    outline: none;
+  }
+  button {
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  #addBtn {
+    background: #ff9500;
+    color: white;
+    padding: 0 18px;
+    font-size: 20px;
+  }
+  #addBtn:active { opacity: 0.8; }
+  ul#alarmList {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .alarm-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #f7f7f9;
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .alarm-time {
+    font-size: 22px;
+    font-weight: 600;
+    color: #222;
+  }
+  .alarm-time.off { color: #bbb; }
+  .alarm-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 24px;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    cursor: pointer;
+    inset: 0;
+    background-color: #e0e0e0;
+    border-radius: 24px;
+    transition: 0.2s;
+  }
+  .slider:before {
+    position: absolute;
+    content: "";
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background-color: white;
+    border-radius: 50%;
+    transition: 0.2s;
+  }
+  input:checked + .slider { background-color: #34c759; }
+  input:checked + .slider:before { transform: translateX(20px); }
+  .delete-btn {
+    background: none;
+    color: #ff3b30;
+    font-size: 18px;
+    padding: 0 4px;
+  }
+  .empty {
+    text-align: center;
+    color: #999;
+    font-size: 14px;
+    padding: 20px 0;
+  }
+  .ringing-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.6);
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .ringing-overlay.show { display: flex; }
+  .ringing-card {
+    background: #fff;
+    border-radius: 20px;
+    padding: 32px;
+    text-align: center;
+    width: 260px;
+  }
+  .ringing-time {
+    font-size: 40px;
+    font-weight: 700;
+    margin-bottom: 20px;
+  }
+  .stop-btn {
+    background: #ff3b30;
+    color: white;
+    padding: 12px 32px;
+    font-size: 16px;
+    border-radius: 12px;
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <h1>アラーム</h1>
+  <div class="add-row">
+    <input type="time" id="timeInput">
+    <button id="addBtn">＋</button>
+  </div>
+  <ul id="alarmList"></ul>
+</div>
+
+<div class="ringing-overlay" id="ringingOverlay">
+  <div class="ringing-card">
+    <div class="ringing-time" id="ringingTime">00:00</div>
+    <button class="stop-btn" id="stopBtn">停止</button>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = "simple-alarms";
+let alarms = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+let ringingAlarmId = null;
+let audioCtx = null;
+let oscillators = [];
+
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(alarms));
+}
+
+function render() {
+  const list = document.getElementById("alarmList");
+  list.innerHTML = "";
+  if (alarms.length === 0) {
+    list.innerHTML = '<div class="empty">アラームがありません</div>';
+    return;
+  }
+  const sorted = [...alarms].sort((a, b) => a.time.localeCompare(b.time));
+  for (const alarm of sorted) {
+    const li = document.createElement("li");
+    li.className = "alarm-item";
+    li.innerHTML = `
+      <span class="alarm-time ${alarm.enabled ? "" : "off"}">${alarm.time}</span>
+      <div class="alarm-controls">
+        <label class="switch">
+          <input type="checkbox" data-id="${alarm.id}" class="toggle" ${alarm.enabled ? "checked" : ""}>
+          <span class="slider"></span>
+        </label>
+        <button class="delete-btn" data-id="${alarm.id}">✕</button>
+      </div>
+    `;
+    list.appendChild(li);
+  }
+
+  document.querySelectorAll(".toggle").forEach(el => {
+    el.addEventListener("change", e => {
+      const id = e.target.dataset.id;
+      const alarm = alarms.find(a => String(a.id) === id);
+      if (alarm) {
+        alarm.enabled = e.target.checked;
+        save();
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll(".delete-btn").forEach(el => {
+    el.addEventListener("click", e => {
+      const id = e.target.dataset.id;
+      alarms = alarms.filter(a => String(a.id) !== id);
+      save();
+      render();
+    });
+  });
+}
+
+document.getElementById("addBtn").addEventListener("click", () => {
+  const input = document.getElementById("timeInput");
+  if (!input.value) return;
+  alarms.push({ id: Date.now(), time: input.value, enabled: true, lastTriggeredDate: null });
+  input.value = "";
+  save();
+  render();
+});
+
+function playSound() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  function beep() {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.value = 0.3;
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    oscillators.push(osc);
+    setTimeout(() => { osc.stop(); }, 400);
+  }
+  beep();
+  const interval = setInterval(beep, 700);
+  oscillators.push({ stop: () => clearInterval(interval) });
+}
+
+function stopSound() {
+  oscillators.forEach(o => { try { o.stop(); } catch(e) {} });
+  oscillators = [];
+  if (audioCtx) { audioCtx.close(); audioCtx = null; }
+}
+
+function triggerAlarm(alarm) {
+  ringingAlarmId = alarm.id;
+  document.getElementById("ringingTime").textContent = alarm.time;
+  document.getElementById("ringingOverlay").classList.add("show");
+  playSound();
+}
+
+document.getElementById("stopBtn").addEventListener("click", () => {
+  stopSound();
+  document.getElementById("ringingOverlay").classList.remove("show");
+  const alarm = alarms.find(a => a.id === ringingAlarmId);
+  if (alarm) {
+    const today = new Date().toISOString().slice(0, 10);
+    alarm.lastTriggeredDate = today;
+    save();
+  }
+  ringingAlarmId = null;
+});
+
+function checkAlarms() {
+  if (ringingAlarmId !== null) return;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const current = `${hh}:${mm}`;
+  const today = now.toISOString().slice(0, 10);
+
+  for (const alarm of alarms) {
+    if (alarm.enabled && alarm.time === current && alarm.lastTriggeredDate !== today) {
+      triggerAlarm(alarm);
+      break;
+    }
+  }
+}
+
+setInterval(checkAlarms, 1000);
+render();
+</script>
+
+</body>
+</html>
